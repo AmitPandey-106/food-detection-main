@@ -1,0 +1,16 @@
+names:
+- chapati
+- chutney
+- curry
+- daal
+- dosa
+- egg
+- idli
+- mix_veg
+- rice
+- sabudana_khichdi
+- vada_pav
+nc: 11
+path: C:\Users\T14s G2\Downloads\Final_Food_Detection\feedback_dataset
+train: images
+val: images

@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Food Detection</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
+</head>
+<body>
+    <main class="app-shell">
+        <section class="hero">
+            <div>
+                <p class="eyebrow">YOLO food recognition</p>
+                <h1>Food Detection</h1>
+                <p class="summary">
+                    Upload a meal image, review each prediction, draw missing boxes, and save corrected labels for retraining.
+                </p>
+            </div>
+            <div class="stats-panel" aria-label="Dataset summary">
+                <span class="stat-value">{{ dataset_size or 0 }}</span>
+                <span class="stat-label">feedback images</span>
+            </div>
+        </section>
+
+        {% if error_message %}
+            <div class="notice notice-error">{{ error_message }}</div>
+        {% endif %}
+
+        {% if model_status and not model_status.exists %}
+            <div class="notice notice-warning">
+                Model file missing: {{ model_status.path }}
+            </div>
+        {% endif %}
+
+        {% if retrain_message %}
+            <div class="notice notice-success">{{ retrain_message }}</div>
+        {% endif %}
+
+        <section
+            class="training-panel"
+            id="trainingPanel"
+            data-running="{{ 'true' if training_status.running else 'false' }}"
+        >
+            <div>
+                <h2>Training Status</h2>
+                <p id="trainingMessage">{{ training_status.message }}</p>
+                {% if model_status.updated_at %}
+                    <p class="model-version">
+                        Active model updated: {{ model_status.updated_at }}
+                    </p>
+                {% endif %}
+                {% if training_status.run_weights %}
+                    <p class="model-version">
+                        Run copy: {{ training_status.run_weights }}
+                    </p>
+                {% endif %}
+            </div>
+            <div class="training-progress">
+                <div class="progress-header">
+                    <span id="trainingEpoch">
+                        Epoch {{ training_status.epoch }} / {{ training_status.epochs }}
+                    </span>
+                    <span id="trainingState">{{ training_status.state | title }}</span>
+                </div>
+                <div class="progress-track">
+                    <div
+                        class="progress-bar"
+                        id="trainingProgress"
+                        style="width: {{ ((training_status.epoch / training_status.epochs) * 100) if training_status.epochs else 0 }}%"
+                    ></div>
+                </div>
+                <div class="metric-grid">
+                    <span>Precision <strong id="metricPrecision">--</strong></span>
+                    <span>Recall <strong id="metricRecall">--</strong></span>
+                    <span>mAP50 <strong id="metricMap50">--</strong></span>
+                    <span>mAP50-95 <strong id="metricMap">--</strong></span>
+                </div>
+            </div>
+        </section>
+
+        <section class="workspace">
+            <div class="upload-panel">
+                <h2>Analyze Image</h2>
+                <form class="upload-form" action="{{ url_for('detect') }}" method="post" enctype="multipart/form-data">
+                    <label class="dropzone" for="image">
+                        <input id="image" name="image" type="file" required>
+                        <span class="dropzone-icon" aria-hidden="true">+</span>
+                        <span class="dropzone-title">Choose a food image</span>
+                        <span class="dropzone-note">Any readable image file</span>
+                    </label>
+                    <button class="primary-button" type="submit">Run Detection</button>
+                </form>
+
+                <form action="{{ url_for('retrain_model') }}" method="post" id="retrainForm">
+                    <button class="secondary-button" type="submit" id="retrainButton">
+                        Retrain With Feedback ({{ retrain_epochs }} epochs)
+                    </button>
+                </form>
+            </div>
+
+            <div class="preview-panel">
+                {% if image_path %}
+                    <div
+                        class="annotation-stage"
+                        id="annotationStage"
+                        data-detections='{{ detections | default([], true) | tojson }}'
+                        data-classes='{{ class_names | tojson }}'
+                    >
+                        <img id="reviewImage" src="{{ image_path }}" alt="Uploaded food">
+                        <div class="box-layer" id="boxLayer"></div>
+                        <div class="draw-layer" id="drawLayer"></div>
+                    </div>
+                {% else %}
+                    <div class="empty-preview">
+                        <span>Upload an image to see detections here.</span>
+                    </div>
+                {% endif %}
+            </div>
+        </section>
+
+        <section class="results-section">
+            <div class="section-heading">
+                <h2>Feedback Review</h2>
+                {% if detections %}
+                    <span>{{ detections | length }} candidate{{ '' if detections | length == 1 else 's' }}</span>
+                {% endif %}
+            </div>
+
+            {% if image_path %}
+                <form id="feedbackForm" action="{{ url_for('save_feedback') }}" method="post">
+                    <input type="hidden" name="image_path" value="{{ source_image_path }}">
+                    <input type="hidden" id="feedbackPayload" name="feedback_payload">
+
+                    <div class="draw-toolbar">
+                        <div class="manual-label-control">
+                            <select id="newBoxClass" aria-label="Class for new bounding box">
+                                {% for class_name in class_names %}
+                                    <option value="{{ class_name }}">{{ class_name.replace('_', ' ') | title }}</option>
+                                {% endfor %}
+                            </select>
+                            <button class="secondary-button compact-button" type="button" id="addLabelMode">Add Missing Label</button>
+                        </div>
+                        <button class="secondary-button compact-button" type="button" id="undoBox">Undo Box</button>
+                        <button class="primary-button compact-button" type="submit">Save Feedback</button>
+                    </div>
+                    <div class="manual-labels" id="manualLabels"></div>
+
+                    {% if detections %}
+                        <div class="results-grid review-grid">
+                            {% for item in detections %}
+                                <article
+                                    class="result-card review-card {{ 'is-active' if item.above_threshold else 'is-muted is-discarded' }}"
+                                    data-detection-id="{{ item.idx }}"
+                                >
+                                    <div>
+                                        <h3>{{ item.cls_name.replace('_', ' ') | title }}</h3>
+                                        <p>{{ 'Above threshold' if item.above_threshold else 'Below threshold' }}</p>
+                                    </div>
+                                    <strong>{{ '%.0f' | format(item.conf * 100) }}%</strong>
+                                    <div class="review-controls">
+                                        <select class="decision-select" data-field="status" aria-label="Feedback decision">
+                                            <option value="correct" {{ 'selected' if item.above_threshold else '' }}>Correct</option>
+                                            <option value="relabel">Wrong / Relabel</option>
+                                            <option value="discard" {{ 'selected' if not item.above_threshold else '' }}>Discard</option>
+                                        </select>
+                                        <select class="class-select" data-field="class" aria-label="Correct class">
+                                            {% for class_name in class_names %}
+                                                <option
+                                                    value="{{ class_name }}"
+                                                    {{ 'selected' if class_name == item.cls_name else '' }}
+                                                >
+                                                    {{ class_name.replace('_', ' ') | title }}
+                                                </option>
+                                            {% endfor %}
+                                        </select>
+                                    </div>
+                                </article>
+                            {% endfor %}
+                        </div>
+                    {% else %}
+                        <div class="empty-results">No model detections. Draw boxes on the image and save feedback.</div>
+                    {% endif %}
+                </form>
+            {% else %}
+                <div class="empty-results">No detection results yet.</div>
+            {% endif %}
+        </section>
+    </main>
+
+    {% if image_path %}
+        <script src="{{ url_for('static', filename='js/feedback.js') }}"></script>
+    {% endif %}
+    <script>
+        const retrainForm = document.querySelector("#retrainForm");
+        const retrainButton = document.querySelector("#retrainButton");
+        const trainingPanel = document.querySelector("#trainingPanel");
+        const trainingMessage = document.querySelector("#trainingMessage");
+        const trainingEpoch = document.querySelector("#trainingEpoch");
+        const trainingState = document.querySelector("#trainingState");
+        const trainingProgress = document.querySelector("#trainingProgress");
+        const metricPrecision = document.querySelector("#metricPrecision");
+        const metricRecall = document.querySelector("#metricRecall");
+        const metricMap50 = document.querySelector("#metricMap50");
+        const metricMap = document.querySelector("#metricMap");
+
+        function formatMetric(value) {
+            return value === null || value === undefined
+                ? "--"
+                : `${Math.round(value * 100)}%`;
+        }
+
+        function renderTrainingStatus(status) {
+            const epochs = status.epochs || {{ retrain_epochs }};
+            const epoch = Math.min(status.epoch || 0, epochs);
+            const percent = epochs ? Math.round((epoch / epochs) * 100) : 0;
+
+            trainingMessage.textContent = status.message || "Ready";
+            trainingEpoch.textContent = `Epoch ${epoch} / ${epochs}`;
+            trainingState.textContent = (status.state || "idle").replace(/^./, (c) => c.toUpperCase());
+            trainingProgress.style.width = `${percent}%`;
+            metricPrecision.textContent = formatMetric(status.metrics?.precision);
+            metricRecall.textContent = formatMetric(status.metrics?.recall);
+            metricMap50.textContent = formatMetric(status.metrics?.map50);
+            metricMap.textContent = formatMetric(status.metrics?.map50_95);
+
+            if (status.running) {
+                retrainButton.textContent = `Training ${epochs} epochs...`;
+                retrainButton.disabled = true;
+            } else {
+                retrainButton.textContent = `Retrain With Feedback (${epochs} epochs)`;
+                retrainButton.disabled = false;
+            }
+        }
+
+        async function pollTrainingStatus() {
+            try {
+                const response = await fetch("{{ url_for('training_status') }}", {
+                    cache: "no-store",
+                });
+                const status = await response.json();
+
+                renderTrainingStatus(status);
+
+                window.setTimeout(
+                    pollTrainingStatus,
+                    status.running ? 1500 : 5000
+                );
+            } catch {
+                window.setTimeout(pollTrainingStatus, 3000);
+            }
+        }
+
+        retrainForm?.addEventListener("submit", () => {
+            retrainButton.textContent = "Training {{ retrain_epochs }} epochs...";
+            retrainButton.disabled = true;
+            window.setTimeout(pollTrainingStatus, 800);
+        });
+
+        pollTrainingStatus();
+    </script>
+</body>
+</html>
